@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>갤라가 스타일 슈팅게임</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background: #000;
+            color: #fff;
+            font-family: Arial, sans-serif;
+        }
+        canvas {
+            border: 2px solid #fff;
+            background: #001;
+        }
+        #status {
+            position: absolute;
+            top: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 8px 16px;
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid #fff;
+            border-radius: 8px;
+            font-size: 18px;
+            text-align: center;
+            display: inline-flex;
+            gap: 14px;
+            align-items: center;
+        }
+        .status-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 8px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 6px;
+        }
+    </style>
+</head>
+<body>
+    <div id="status"><span class="status-item">💎 <span id="scoreDisplay">0</span></span> <span class="status-item">🏆 <span id="bestDisplay">0</span></span> <span class="status-item">❤️ <span id="livesDisplay">3</span></span> <span class="status-item">🚀 <span id="stageDisplay">1</span></span> <span class="status-item">🎯 <span id="targetDisplay">표적 적</span></span></div>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusLabel = document.getElementById('status');
+
+        const GameState = {
+            PLAYING: 'playing',
+            TRANSITION: 'transition',
+            GAMEOVER: 'gameover'
+        };
+
+        let gameState = GameState.PLAYING;
+        let keys = {};
+        let score = 0;
+        let lives = 3;
+        let stage = 1;
+        let bestScore = 0;
+        const FIRE_DELAY_MAX = 300;
+        const FIRE_DELAY_MIN = 80;
+        let currentFireDelay = FIRE_DELAY_MAX;
+        let lastShotTime = 0;
+        let continuousShotCount = 0;
+        const POWER_UP_SHOTS = 16;
+        const EXPLOSIVE_SHOTS = 24;
+        const LASER_SHOTS = 8;
+        let powerUpShots = 0;
+        let explosiveShots = 0;
+        let laserShots = 0;
+        let targetEnemyId = null;
+        let shieldUses = 0;
+        let shieldActive = false;
+        let slowEndTime = 0;
+        let powerUpMessage = '';
+        let transitionStart = 0;
+        const TRANSITION_DURATION = 1800;
+        let transitionText = '';
+
+        const ENEMY_COLS = 5;
+        const ENEMY_ROWS = 3;
+        const ENEMY_START_X = 100;
+        const ENEMY_START_Y = 80;
+        const ENEMY_SPACING_X = 96;
+        const ENEMY_SPACING_Y = 60;
+        const ENEMY_MOVE_DOWN = 20;
+        const ENEMY_FIRE_CHANCE = 0.002;
+        const ENEMY_BASE_SPEED = 2;
+        let enemyDirection = 1;
+        let enemySpeed = ENEMY_BASE_SPEED;
+        let enemyIdCounter = 1;
+
+        const STAR_COUNT = 120;
+        const STAR_SPEED = 1.2;
+        const PARTICLE_COUNT = 10;
+        const POWER_UP_MESSAGE_TIME = 1600;
+        const PARTICLE_LIFE = 40;
+        const PARTICLE_SPEED = 2.5;
+        const TARGET_EFFECT_NAMES = {
+            power: '강화 발사',
+            shield: '보호막',
+            life: '생명 +2',
+            slow: '적 느려짐',
+            explosive: '폭발탄',
+            laser: '레이저'
+        };
+        let targetEffectName = '';
+
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        let musicStarted = false;
+        let musicGain = audioContext.createGain();
+        let ambientGain = null;
+        let ambientOsc1 = null;
+        let ambientOsc2 = null;
+        let musicIntervalId = null;
+        let musicTempo = 70;
+        musicGain.gain.value = 0.08;
+        musicGain.connect(audioContext.destination);
+
+        function playBackgroundTone(freq, duration) {
+            const osc = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            osc.frequency.value = freq;
+            osc.type = 'sine';
+            gain.gain.setValueAtTime(0, audioContext.currentTime);
+            gain.gain.linearRampToValueAtTime(0.09, audioContext.currentTime + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(musicGain);
+            osc.start();
+            osc.stop(audioContext.currentTime + duration + 0.05);
+        }
+
+        function updateMusicTempo() {
+            const newTempo = 70 + (stage - 1) * 8;
+            if (newTempo !== musicTempo) {
+                musicTempo = newTempo;
+                if (musicIntervalId !== null) {
+                    clearInterval(musicIntervalId);
+                    musicIntervalId = setInterval(playMusicPattern, 60000 / musicTempo);
+                }
+            }
+            if (ambientOsc1 && ambientOsc2) {
+                const baseFreq = 110 * (1 + (stage - 1) * 0.02);
+                ambientOsc1.frequency.setValueAtTime(baseFreq, audioContext.currentTime);
+                ambientOsc2.frequency.setValueAtTime(baseFreq * 1.2, audioContext.currentTime);
+            }
+        }
+
+        function playMusicPattern() {
+            const chord = [220, 277, 330];
+            const base = chord[Math.floor(Math.random() * chord.length)];
+            const shift = 1 + (stage - 1) * 0.015;
+            const durations = [0.42, 0.36, 0.48];
+            chord.forEach((note, i) => {
+                playBackgroundTone(note * shift * (i === 1 ? 1.02 : 1), durations[i]);
+            });
+        }
+
+        function startAmbientMusic() {
+            if (ambientOsc1 || ambientOsc2) return;
+            ambientGain = audioContext.createGain();
+            ambientGain.gain.value = 0.03;
+            const filter = audioContext.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 420;
+            filter.Q.value = 1.4;
+
+            ambientOsc1 = audioContext.createOscillator();
+            ambientOsc1.type = 'triangle';
+            ambientOsc1.frequency.value = 82.41 * (1 + (stage - 1) * 0.01);
+            ambientOsc1.connect(filter);
+
+            ambientOsc2 = audioContext.createOscillator();
+            ambientOsc2.type = 'sine';
+            ambientOsc2.frequency.value = 110 * (1 + (stage - 1) * 0.01);
+            ambientOsc2.connect(filter);
+
+            filter.connect(ambientGain);
+            ambientGain.connect(audioContext.destination);
+
+            ambientOsc1.start();
+            ambientOsc2.start();
+        }
+
+        function startMusic() {
+            if (musicStarted) return;
+            audioContext.resume().then(() => {
+                musicStarted = true;
+                startAmbientMusic();
+                if (musicIntervalId !== null) {
+                    clearInterval(musicIntervalId);
+                }
+                musicTempo = 70 + (stage - 1) * 8;
+                musicIntervalId = setInterval(playMusicPattern, 60000 / musicTempo);
+            });
+        }
+
+        function playShootSound() {
+            if (!musicStarted) {
+                audioContext.resume();
+                musicStarted = true;
+            }
+            const osc = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            osc.type = 'square';
+            osc.frequency.value = 440 + Math.random() * 120;
+            gain.gain.setValueAtTime(0.16, audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.08);
+            osc.connect(gain);
+            gain.connect(audioContext.destination);
+            osc.start();
+            osc.stop(audioContext.currentTime + 0.1);
+        }
+
+        class Player {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 60;
+                this.height = 36;
+                this.speed = 5;
+            }
+
+            update() {
+                if (keys['ArrowLeft']) {
+                    this.x -= this.speed;
+                }
+                if (keys['ArrowRight']) {
+                    this.x += this.speed;
+                }
+                if (keys['ArrowUp']) {
+                    this.y -= this.speed;
+                }
+                if (keys['ArrowDown']) {
+                    this.y += this.speed;
+                }
+
+                if (keys['Space']) {
+                    const now = performance.now();
+                    if (now - lastShotTime >= currentFireDelay) {
+                        lastShotTime = now;
+                        continuousShotCount += 1;
+                        currentFireDelay = Math.max(FIRE_DELAY_MIN, FIRE_DELAY_MAX - continuousShotCount * 8);
+                        shootBullet(this.x + this.width / 2 - 2, this.y + 4);
+                    }
+                } else {
+                    continuousShotCount = 0;
+                    currentFireDelay = FIRE_DELAY_MAX;
+                }
+
+                if (this.x < 0) {
+                    this.x = 0;
+                }
+                if (this.x + this.width > canvas.width) {
+                    this.x = canvas.width - this.width;
+                }
+                if (this.y < 0) {
+                    this.y = 0;
+                }
+                if (this.y + this.height > canvas.height) {
+                    this.y = canvas.height - this.height;
+                }
+            }
+
+            draw(ctx) {
+                const cx = this.x + this.width / 2;
+                const cy = this.y + this.height / 2;
+
+                // 배기 불꽃
+                ctx.fillStyle = 'rgba(255, 100, 0, 0.6)';
+                ctx.beginPath();
+                ctx.moveTo(cx - 4, cy + this.height * 0.4);
+                ctx.lineTo(cx + 4, cy + this.height * 0.4);
+                ctx.lineTo(cx + Math.random() * 4 - 2, cy + this.height * 0.55);
+                ctx.closePath();
+                ctx.fill();
+
+                // 메인 바디 - 중앙 동체
+                ctx.fillStyle = '#0f0';
+                ctx.beginPath();
+                ctx.moveTo(cx, this.y);
+                ctx.lineTo(cx + 8, cy - 4);
+                ctx.lineTo(cx + 6, cy + this.height * 0.4);
+                ctx.lineTo(cx, cy + this.height);
+                ctx.lineTo(cx - 6, cy + this.height * 0.4);
+                ctx.lineTo(cx - 8, cy - 4);
+                ctx.closePath();
+                ctx.fill();
+
+                // 우측 날개
+                ctx.fillStyle = '#00ff00';
+                ctx.beginPath();
+                ctx.moveTo(cx + 4, cy - 2);
+                ctx.lineTo(cx + this.width * 0.5, cy - 6);
+                ctx.lineTo(cx + this.width * 0.5, cy + this.height * 0.3);
+                ctx.lineTo(cx + 6, cy + this.height * 0.25);
+                ctx.closePath();
+                ctx.fill();
+
+                // 좌측 날개
+                ctx.fillStyle = '#00ff00';
+                ctx.beginPath();
+                ctx.moveTo(cx - 4, cy - 2);
+                ctx.lineTo(cx - this.width * 0.5, cy - 6);
+                ctx.lineTo(cx - this.width * 0.5, cy + this.height * 0.3);
+                ctx.lineTo(cx - 6, cy + this.height * 0.25);
+                ctx.closePath();
+                ctx.fill();
+
+                // 캐노피 (조종석)
+                ctx.fillStyle = '#0ff';
+                ctx.beginPath();
+                ctx.arc(cx, cy - 6, 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#00ffff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // 엔진 노즐
+                ctx.fillStyle = '#ffff00';
+                ctx.fillRect(cx - 3, cy + this.height * 0.35, 6, 4);
+                ctx.fillStyle = '#ff8800';
+                ctx.fillRect(cx - 2, cy + this.height * 0.39, 4, 2);
+
+                // 보호막
+                if (shieldActive && shieldUses > 0) {
+                    ctx.strokeStyle = 'rgba(0, 255, 255, 0.7)';
+                    ctx.lineWidth = 4;
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, this.width * 0.9, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+            }
+        }
+
+        class Enemy {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 32;
+                this.height = 24;
+                this.speed = 2;
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = '#f00';
+                ctx.beginPath();
+                ctx.moveTo(this.x + this.width * 0.5, this.y + this.height);
+                ctx.lineTo(this.x + this.width, this.y);
+                ctx.lineTo(this.x + this.width * 0.8, this.y);
+                ctx.lineTo(this.x + this.width * 0.8, this.y + this.height * 0.4);
+                ctx.lineTo(this.x + this.width * 0.2, this.y + this.height * 0.4);
+                ctx.lineTo(this.x, this.y);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.fillStyle = '#faa';
+                ctx.beginPath();
+                ctx.arc(this.x + this.width * 0.5, this.y + this.height * 0.45, 4, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (this.isTarget) {
+                    ctx.strokeStyle = '#ff0';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(this.x - 4, this.y - 4, this.width + 8, this.height + 8);
+                    if (this.targetEffect) {
+                        ctx.fillStyle = '#fff';
+                        ctx.font = '13px Arial';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(TARGET_EFFECT_NAMES[this.targetEffect], this.x + this.width / 2, this.y - 6);
+                    }
+                }
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, dy, color, width = 4, isExplosive = false, isLaser = false, speedMult = 1) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = 12;
+                this.dy = dy;
+                this.speed = 7 * speedMult;
+                this.color = color || '#ff0';
+                this.isExplosive = isExplosive;
+                this.isLaser = isLaser;
+            }
+
+            update() {
+                this.y += this.dy * this.speed;
+            }
+
+            draw(ctx) {
+                if (this.isLaser) {
+                    const frequency = Math.sin(performance.now() / 100) * 2;
+                    ctx.strokeStyle = 'rgba(0, 255, 0, 0.8)';
+                    ctx.lineWidth = this.width;
+                    ctx.beginPath();
+                    ctx.moveTo(this.x + frequency + 2, this.y);
+                    ctx.lineTo(this.x - frequency + 2, 0);
+                    ctx.stroke();
+                    ctx.fillStyle = 'rgba(100, 255, 100, 0.3)';
+                    ctx.fillRect(this.x - 8, 0, 16, this.y);
+                } else {
+                    ctx.fillStyle = this.color;
+                    ctx.fillRect(this.x, this.y, this.width, this.height);
+                }
+            }
+        }
+
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * PARTICLE_SPEED * 2;
+                this.vy = (Math.random() - 0.5) * PARTICLE_SPEED * 2;
+                this.life = PARTICLE_LIFE;
+                this.alpha = 1;
+                this.size = 2 + Math.random() * 2;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= 1;
+                this.alpha = Math.max(0, this.life / PARTICLE_LIFE);
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = `rgba(255, 200, 0, ${this.alpha})`;
+                ctx.fillRect(this.x, this.y, this.size, this.size);
+            }
+        }
+
+        const player = new Player(canvas.width / 2 - 30, canvas.height - 96);
+        const enemies = [];
+        const bullets = [];
+        const enemyBullets = [];
+        const particles = [];
+        const stars = [];
+
+        function shootBullet(x, y) {
+            playShootSound();
+            if (laserShots > 0) {
+                bullets.push(new Bullet(x, y - 12, -1, '#0f0', 20, false, true));
+                laserShots -= 1;
+                return;
+            }
+            if (explosiveShots > 0) {
+                bullets.push(new Bullet(x, y - 12, -1, '#f0f', 12, true));
+                explosiveShots -= 1;
+                return;
+            }
+            if (powerUpShots > 0) {
+                const offset = 10;
+                bullets.push(new Bullet(x - offset, y - 12, -1, '#0ff', 6));
+                bullets.push(new Bullet(x, y - 12, -1, '#0ff', 6));
+                bullets.push(new Bullet(x + offset, y - 12, -1, '#0ff', 6));
+                powerUpShots -= 1;
+                return;
+            }
+            bullets.push(new Bullet(x, y - 12, -1, '#ff0'));
+        }
+
+        function shootEnemyBullet(x, y) {
+            enemyBullets.push(new Bullet(x, y, 1, '#f80', 4, false, false, 0.5));
+        }
+
+        function applyTargetEffect(effect) {
+            switch (effect) {
+                case 'power':
+                    powerUpShots = POWER_UP_SHOTS;
+                    powerUpMessage = '강화 발사 획득!';
+                    break;
+                case 'shield':
+                    shieldActive = true;
+                    shieldUses = 3;
+                    powerUpMessage = '보호막 획득!';
+                    break;
+                case 'life':
+                    lives += 1;
+                    powerUpMessage = '생명 +1!';
+                    break;
+                case 'slow':
+                    slowEndTime = performance.now() + 5000;
+                    powerUpMessage = '적 느려짐!';
+                    break;
+                case 'explosive':
+                    explosiveShots = EXPLOSIVE_SHOTS;
+                    powerUpMessage = '폭발탄 획득!';
+                    break;
+            }
+            setTimeout(() => {
+                powerUpMessage = '';
+            }, POWER_UP_MESSAGE_TIME);
+        }
+
+        function setTargetEnemy() {
+            targetEnemyId = null;
+            targetEffectName = '';
+            if (enemies.length === 0) {
+                return;
+            }
+            const effects = ['power', 'shield', 'life', 'slow', 'explosive', 'laser'];
+            const index = Math.floor(Math.random() * enemies.length);
+            enemies.forEach((enemy, i) => {
+                enemy.isTarget = i === index;
+                enemy.targetEffect = null;
+                if (enemy.isTarget) {
+                    const effect = effects[Math.floor(Math.random() * effects.length)];
+                    enemy.targetEffect = effect;
+                    targetEnemyId = enemy.id;
+                    targetEffectName = TARGET_EFFECT_NAMES[effect];
+                }
+            });
+        }
+
+        function spawnEnemies() {
+            enemies.length = 0;
+            enemySpeed = ENEMY_BASE_SPEED + (stage - 1) * 0.5;
+            enemyDirection = 1;
+            for (let row = 0; row < ENEMY_ROWS; row++) {
+                for (let col = 0; col < ENEMY_COLS; col++) {
+                    const x = ENEMY_START_X + col * ENEMY_SPACING_X;
+                    const y = ENEMY_START_Y + row * ENEMY_SPACING_Y;
+                    const enemy = new Enemy(x, y);
+                    enemy.speed = enemySpeed;
+                    enemy.id = enemyIdCounter++;
+                    enemy.isTarget = false;
+                    enemy.targetEffect = null;
+                    enemies.push(enemy);
+                }
+            }
+            setTargetEnemy();
+        }
+
+        function initStars() {
+            stars.length = 0;
+            for (let i = 0; i < STAR_COUNT; i++) {
+                stars.push({
+                    x: Math.random() * canvas.width,
+                    y: Math.random() * canvas.height,
+                    size: 1 + Math.random() * 2,
+                    speed: STAR_SPEED + Math.random() * 0.5
+                });
+            }
+        }
+
+        function createExplosion(x, y) {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                particles.push(new Particle(x, y));
+            }
+        }
+
+        function explodeEnemies(x, y, excludeId = null) {
+            const radius = 120;
+            for (let k = enemies.length - 1; k >= 0; k--) {
+                const enemy = enemies[k];
+                if (enemy.id === excludeId) {
+                    continue;
+                }
+                const dx = enemy.x + enemy.width / 2 - x;
+                const dy = enemy.y + enemy.height / 2 - y;
+                if (Math.sqrt(dx * dx + dy * dy) <= radius) {
+                    for (let p = 0; p < PARTICLE_COUNT; p++) {
+                        particles.push(new Particle(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2));
+                    }
+                    enemies.splice(k, 1);
+                    score += 150;
+                }
+            }
+        }
+
+        function init() {
+            gameState = GameState.PLAYING;
+            score = 0;
+            lives = 3;
+            stage = 1;
+            enemySpeed = ENEMY_BASE_SPEED;
+            currentFireDelay = FIRE_DELAY_MAX;
+            continuousShotCount = 0;
+            lastShotTime = 0;
+            bestScore = Number(localStorage.getItem('galagaBestScore') || '0');
+            updateStatusDisplay();
+
+            bullets.length = 0;
+            enemyBullets.length = 0;
+            particles.length = 0;
+            spawnEnemies();
+            initStars();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function rectsIntersect(a, b) {
+            return a.x < b.x + b.width &&
+                a.x + a.width > b.x &&
+                a.y < b.y + b.height &&
+                a.y + a.height > b.y;
+        }
+
+        function updateEnemies() {
+            let shouldReverse = false;
+
+            for (const enemy of enemies) {
+                if (enemyDirection === 1 && enemy.x + enemy.width + enemy.speed > canvas.width) {
+                    shouldReverse = true;
+                    break;
+                }
+                if (enemyDirection === -1 && enemy.x - enemy.speed < 0) {
+                    shouldReverse = true;
+                    break;
+                }
+            }
+
+            if (shouldReverse) {
+                enemyDirection *= -1;
+                enemies.forEach(enemy => enemy.y += ENEMY_MOVE_DOWN);
+            }
+
+            const slowFactor = performance.now() < slowEndTime ? 0.6 : 1;
+            enemies.forEach(enemy => {
+                enemy.x += enemy.speed * enemyDirection * slowFactor;
+                if (Math.random() < ENEMY_FIRE_CHANCE) {
+                    shootEnemyBullet(enemy.x + enemy.width / 2 - 2, enemy.y + enemy.height);
+                }
+            });
+        }
+
+        function updateStars() {
+            stars.forEach(star => {
+                star.y += star.speed;
+                if (star.y > canvas.height) {
+                    star.y = 0;
+                    star.x = Math.random() * canvas.width;
+                }
+            });
+        }
+
+        function drawStars() {
+            ctx.fillStyle = '#111';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#fff';
+            stars.forEach(star => {
+                ctx.fillRect(star.x, star.y, star.size, star.size);
+            });
+        }
+
+        function drawTransition() {
+            const elapsed = performance.now() - transitionStart;
+            const progress = Math.min(elapsed / TRANSITION_DURATION, 1);
+            ctx.fillStyle = '#020316';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            const maxLines = 28;
+            for (let i = 0; i < maxLines; i++) {
+                const alpha = 0.1 + 0.4 * (1 - progress) * Math.random();
+                ctx.strokeStyle = `rgba(120, 220, 255, ${alpha})`;
+                ctx.lineWidth = 1 + 2 * (1 - progress);
+                ctx.beginPath();
+                const angle = (Math.PI * 2 / maxLines) * i;
+                const radius = 180 + progress * 340;
+                ctx.moveTo(centerX + Math.cos(angle) * 20, centerY + Math.sin(angle) * 20);
+                ctx.lineTo(centerX + Math.cos(angle) * radius, centerY + Math.sin(angle) * radius);
+                ctx.stroke();
+            }
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 38px Arial';
+            ctx.fillText('다음 차원으로 이동 중...', centerX, centerY - 20);
+            ctx.font = '24px Arial';
+            ctx.fillText(transitionText, centerX, centerY + 30);
+
+            if (elapsed >= TRANSITION_DURATION) {
+                stage += 1;
+                currentFireDelay = FIRE_DELAY_MAX;
+                continuousShotCount = 0;
+                spawnEnemies();
+                gameState = GameState.PLAYING;
+            }
+        }
+
+        function drawGameOverPopup() {
+            const boxWidth = 520;
+            const boxHeight = 280;
+            const boxX = (canvas.width - boxWidth) / 2;
+            const boxY = (canvas.height - boxHeight) / 2;
+
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+            ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(boxX, boxY, boxWidth, boxHeight);
+
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'center';
+            ctx.font = '48px Arial';
+            ctx.fillText('게임 오버', canvas.width / 2, boxY + 60);
+            ctx.font = '22px Arial';
+            ctx.fillText(`점수: ${score}   최고점: ${bestScore}`, canvas.width / 2, boxY + 110);
+            ctx.fillText(`스테이지: ${stage}`, canvas.width / 2, boxY + 150);
+            ctx.fillText('R키를 눌러 재시작', canvas.width / 2, boxY + 200);
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function updateStatusDisplay() {
+            const scoreEl = document.getElementById('scoreDisplay');
+            const bestEl = document.getElementById('bestDisplay');
+            const livesEl = document.getElementById('livesDisplay');
+            const stageEl = document.getElementById('stageDisplay');
+            const targetEl = document.getElementById('targetDisplay');
+            if (scoreEl && bestEl && livesEl && stageEl && targetEl) {
+                scoreEl.textContent = score;
+                bestEl.textContent = bestScore;
+                livesEl.textContent = lives;
+                stageEl.textContent = stage;
+                let displayText = '표적 적';
+                if (powerUpMessage) {
+                    displayText = powerUpMessage;
+                } else if (shieldActive && shieldUses > 0) {
+                    displayText = `보호막 ${shieldUses}회`;
+                } else if (explosiveShots > 0) {
+                    displayText = `폭발탄 ${explosiveShots}회`;
+                } else if (laserShots > 0) {
+                    displayText = `레이저 ${laserShots}회`;
+                } else if (powerUpShots > 0) {
+                    displayText = `강화 발사 ${powerUpShots}회`;
+                } else if (performance.now() < slowEndTime) {
+                    displayText = '적 느려짐';
+                } else if (targetEffectName) {
+                    displayText = `표적: ${targetEffectName}`;
+                } else if (targetEnemyId === null) {
+                    displayText = '표적 적';
+                }
+                targetEl.textContent = displayText;
+            }
+        }
+
+        function update() {
+            if (gameState !== GameState.PLAYING) {
+                return;
+            }
+
+            updateMusicTempo();
+            player.update();
+            updateEnemies();
+            bullets.forEach(bullet => bullet.update());
+            enemyBullets.forEach(bullet => bullet.update());
+
+            updateStars();
+            particles.forEach(p => p.update());
+            for (let i = particles.length - 1; i >= 0; i--) {
+                if (particles[i].life <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const bullet = bullets[i];
+                if (bullet.y + bullet.height < 0 || bullet.y > canvas.height) {
+                    bullets.splice(i, 1);
+                    continue;
+                }
+
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    if (rectsIntersect(bullet, enemies[j])) {
+                        const explosionX = enemies[j].x + enemies[j].width / 2;
+                        const explosionY = enemies[j].y + enemies[j].height / 2;
+                        const hitEnemyId = enemies[j].id;
+                        const hitEnemyEffect = enemies[j].targetEffect;
+                        createExplosion(explosionX, explosionY);
+                        if (bullet.isExplosive) {
+                            enemies.splice(j, 1);
+                            explodeEnemies(explosionX, explosionY, hitEnemyId);
+                        } else if (bullet.isLaser) {
+                            enemies.splice(j, 1);
+                        } else {
+                            enemies.splice(j, 1);
+                        }
+                        if (hitEnemyId === targetEnemyId) {
+                            applyTargetEffect(hitEnemyEffect);
+                            targetEnemyId = null;
+                            targetEffectName = '';
+                            setTargetEnemy();
+                        }
+                        bullets.splice(i, 1);
+                        score += 100;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            localStorage.setItem('galagaBestScore', String(bestScore));
+                        }
+                        if (!bullet.isLaser) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for (let i = enemyBullets.length - 1; i >= 0; i--) {
+                const bullet = enemyBullets[i];
+                if (bullet.y + bullet.height < 0 || bullet.y > canvas.height) {
+                    enemyBullets.splice(i, 1);
+                    continue;
+                }
+
+                if (rectsIntersect(bullet, player)) {
+                    if (shieldActive && shieldUses > 0) {
+                        createExplosion(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);
+                        enemyBullets.splice(i, 1);
+                        shieldUses -= 1;
+                        if (shieldUses <= 0) {
+                            shieldActive = false;
+                            powerUpMessage = '보호막 소멸';
+                            setTimeout(() => {
+                                powerUpMessage = '';
+                            }, POWER_UP_MESSAGE_TIME);
+                        }
+                        continue;
+                    }
+                    enemyBullets.splice(i, 1);
+                    lives -= 1;
+                    if (lives <= 0) {
+                        gameState = GameState.GAMEOVER;
+                    }
+                }
+            }
+
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+                if (rectsIntersect(enemy, player)) {
+                    if (shieldActive && shieldUses > 0) {
+                        createExplosion(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2);
+                        shieldUses -= 1;
+                        if (shieldUses <= 0) {
+                            shieldActive = false;
+                            powerUpMessage = '보호막 소멸';
+                            setTimeout(() => {
+                                powerUpMessage = '';
+                            }, POWER_UP_MESSAGE_TIME);
+                        }
+                        enemies.splice(i, 1);
+                        continue;
+                    }
+                    lives -= 1;
+                    if (lives <= 0) {
+                        gameState = GameState.GAMEOVER;
+                    }
+                }
+            }
+
+            for (const enemy of enemies) {
+                if (enemy.y + enemy.height >= canvas.height) {
+                    gameState = GameState.GAMEOVER;
+                    break;
+                }
+            }
+
+            if (enemies.length === 0 && gameState === GameState.PLAYING) {
+                transitionText = `차원 이동 중… 다음 스테이지 ${stage + 1}`;
+                transitionStart = performance.now();
+                bullets.length = 0;
+                enemyBullets.length = 0;
+                particles.length = 0;
+                gameState = GameState.TRANSITION;
+            }
+
+            updateStatusDisplay();
+        }
+
+        function draw() {
+            if (gameState === GameState.TRANSITION) {
+                drawTransition();
+                return;
+            }
+
+            drawStars();
+
+            player.draw(ctx);
+            enemies.forEach(enemy => enemy.draw(ctx));
+            bullets.forEach(bullet => bullet.draw(ctx));
+            enemyBullets.forEach(bullet => bullet.draw(ctx));
+            particles.forEach(p => p.draw(ctx));
+
+            if (gameState === GameState.GAMEOVER) {
+                drawGameOverPopup();
+            }
+        }
+
+        window.addEventListener('keydown', (event) => {
+            if (!musicStarted) {
+                startMusic();
+            }
+            if (gameState === GameState.GAMEOVER && event.code === 'KeyR') {
+                init();
+                return;
+            }
+
+            keys[event.code] = true;
+        });
+
+        window.addEventListener('keyup', (event) => {
+            keys[event.code] = false;
+        });
+
+        init();
+    </script>
+</body>
+</html>
